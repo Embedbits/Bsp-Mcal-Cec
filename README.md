@@ -14,7 +14,15 @@ This README is the landing page and the **specification of the interface** (mast
 own README with everything that is specific to the family: the instances of the device, their settings and the status of
 the implementation.
 
-> **Status: design.** No implementation exists yet, the interface below is a proposal. Stories and branches follow.
+> **Status: STM32H5 implementation on branch `Dev/STM32H5`.** The pin table (`CEC_LINE_PIN_*`) was
+> generated from the STM32CubeMX database. CEC exists on every STM32H5 line except H503 (see the
+> family table below); on H503 the module interface is present, every function checks `defined(CEC)` and
+> returns `CEC_REQUEST_ERROR` (`Cec_Task` does nothing), following the precedent of the
+> VrefBuf module (also absent on H503). No real NVIC vector is wired: `Cec_Init` sets the interrupt
+> priority only, `Cec_Task` polls the status register and services the transmit / receive / error
+> flow from there (see the `Cec.c` file header deviation note). Unit tests (38 cases, run on all
+> 12 STM32H5 lines) and integration tests (5 cases, compiled for STM32H503xB and STM32H563xI,
+> **not run on hardware** - a single board has no CEC peer and no external pull-up) are done.
 
 ---
 
@@ -68,7 +76,7 @@ master.
 
 | Family | Branch | Controller | Status |
 |---|---|---|---|
-| STM32H5 | `Dev/STM32H5` | `CEC` on the STM32H5E / H5F lines: HDMI-CEC 1.4, an independent 32 kHz kernel clock, operation in Stop mode, the signal-free time, the listen mode, the tolerance and the error generation | planned (first) |
+| STM32H5 | `Dev/STM32H5` | `CEC` on every STM32H5 line except H503: HDMI-CEC 1.4, a kernel clock from LSE / CSI-div / LSI, operation in Stop mode, the signal-free time, the listen mode, the tolerance and the error generation | in progress (implementation done, tests follow) |
 | STM32H7 | `Dev/STM32H7` | `CEC` on the lines that have it | planned |
 | STM32F7 | `Dev/STM32F7` | `CEC` on the lines that have it | planned |
 | STM32F4 | `Dev/STM32F4` | `CEC` on the lines that have it (STM32F446) | planned |
