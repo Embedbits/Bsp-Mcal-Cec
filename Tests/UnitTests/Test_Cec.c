@@ -42,6 +42,7 @@ static cec_Config_t UtCec_Get_MinimalConfig ( void );
 #if defined(CEC)
 static void       UtCec_Init_Minimal    ( void );
 static void       UtCec_HwModel_ClearIsrOnWrite1( void );
+static void       UtCec_Present_RxMessage( cec_LogicalAddress_t destination );
 #endif /* CEC */
 
 /* ========================== SYMBOLIC CONSTANTS ============================= */
@@ -74,6 +75,9 @@ static void       UtCec_HwModel_ClearIsrOnWrite1( void );
 
 /** Opcode used in test messages (CEC "Standby" opcode, value not meaningful here) */
 #define UT_CEC_OPCODE                   ( 0x36u )
+
+/** Logical address of another single listener (not in \ref UT_CEC_OWN_ADDRESS_MASK) */
+#define UT_CEC_DESTINATION_OTHER        ( 1u )
 
 /** Destination value one above the valid range (0 .. 15) */
 #define UT_CEC_ADDRESS_OUT_OF_RANGE     ( 16u )
@@ -154,7 +158,7 @@ void Ut_Cec_Get_ModuleVersion_ReturnsVersion( void )
  * \brief   Cec_Get_DefaultConfig() fills the default configuration.
  * \par Expected results
  * CEC_REQUEST_OK, LSE clock, address mask 0, automatic signal-free time, standard tolerance,
- * no error handling, normal mode, no wake-up, no pin, no callbacks, priority 0; NULL pointer
+ * no error handling, normal mode, no wake-up, no pin, no callbacks, priority 0; CEC_NULL_PTR pointer
  * returns CEC_REQUEST_ERROR.
  */
 void Ut_Cec_Get_DefaultConfig_ReturnsDefaults( void )
@@ -177,7 +181,7 @@ void Ut_Cec_Get_DefaultConfig_ReturnsDefaults( void )
     TEST_ASSERT_NULL( config.ErrorCallback );
     TEST_ASSERT_EQUAL_UINT32( 0u, config.IrqPriority );
 
-    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_DefaultConfig( NULL ) );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_DefaultConfig( CEC_NULL_PTR ) );
 #else
     TEST_IGNORE_MESSAGE( "MCU without CEC" );
 #endif
@@ -187,8 +191,14 @@ void Ut_Cec_Get_DefaultConfig_ReturnsDefaults( void )
 
 /**
  * \brief   Cec_Init() with a minimal configuration (no pin, no wake-up) enables the peripheral.
+ *
+ * \note    Device errata bug AB#2378 (ES0565 Rev 7 2.23.1, ES0621 Rev 2 2.20.1 "Missed CEC messages in normal
+ *          receiving mode"): the controller always runs in the listen mode, the test proves CEC_CFGR.LSTN is set
+ *          although the configuration requests the normal mode.
+ *
  * \par Expected results
- * CEC_REQUEST_OK, CEC_CR.CECEN set, CEC_CFGR.OAR / SFT match the configuration, Nvic priority applied.
+ * CEC_REQUEST_OK, CEC_CR.CECEN set, CEC_CFGR.OAR / SFT match the configuration, CEC_CFGR.LSTN set, Nvic
+ * priority applied.
  */
 void Ut_Cec_Init_Minimal_EnablesPeripheral( void )
 {
@@ -203,6 +213,7 @@ void Ut_Cec_Init_Minimal_EnablesPeripheral( void )
     TEST_ASSERT_EQUAL_HEX32( CEC_CR_CECEN, CEC->CR );
     TEST_ASSERT_EQUAL_HEX32( ( (uint32_t)UT_CEC_OWN_ADDRESS_MASK << CEC_CFGR_OAR_Pos ), CEC->CFGR & CEC_CFGR_OAR );
     TEST_ASSERT_EQUAL_HEX32( 0u, CEC->CFGR & CEC_CFGR_SFT );
+    TEST_ASSERT_EQUAL_HEX32( CEC_CFGR_LSTN, CEC->CFGR & CEC_CFGR_LSTN );
 #else
     TEST_IGNORE_MESSAGE( "MCU without CEC" );
 #endif
@@ -271,14 +282,14 @@ void Ut_Cec_Init_WakeUpActive_CallsExtiSetLineActive( void )
 
 
 /**
- * \brief   Cec_Init() rejects a NULL configuration before any register / module is touched.
+ * \brief   Cec_Init() rejects a CEC_NULL_PTR configuration before any register / module is touched.
  * \par Expected results
  * CEC_REQUEST_ERROR, no Rcc / Nvic / Gpio / Exti call.
  */
 void Ut_Cec_Init_NullConfig_ReturnsError( void )
 {
 #if defined(CEC)
-    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Init( NULL ) );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Init( CEC_NULL_PTR ) );
 #else
     TEST_IGNORE_MESSAGE( "MCU without CEC" );
 #endif
@@ -435,7 +446,7 @@ void Ut_Cec_Set_OwnAddress_OutOfField_ReturnsError( void )
 
 
 /**
- * \brief   Cec_Get_OwnAddress() rejects a NULL pointer or a module that is not initialized.
+ * \brief   Cec_Get_OwnAddress() rejects a CEC_NULL_PTR pointer or a module that is not initialized.
  * \par Expected results
  * Both cases return CEC_REQUEST_ERROR.
  */
@@ -445,7 +456,7 @@ void Ut_Cec_Get_OwnAddress_NullOrNotInitialized_ReturnsError( void )
     cec_AddressMask_t readMask = 0u;
 
     UtCec_Init_Minimal();
-    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_OwnAddress( NULL ) );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_OwnAddress( CEC_NULL_PTR ) );
 
     TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Deinit() );
     TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_OwnAddress( &readMask ) );
@@ -497,24 +508,39 @@ void Ut_Cec_Get_SignalFreeTime_ReadsBack( void )
 
 
 /**
- * \brief   Cec_Set_ListenMode() sets and clears CEC_CFGR.LSTN, rejects an invalid item.
+ * \brief   Cec_Set_ListenMode() accepts both items without a register write, rejects an invalid item and a
+ *          module that is not initialized.
+ *
+ * \note    Device errata bug AB#2378 (ES0565 Rev 7 2.23.1, ES0621 Rev 2 2.20.1 "Missed CEC messages in normal
+ *          receiving mode"): CEC_CFGR.LSTN stays set in both modes (the controller is not disabled to change
+ *          CEC_CFGR), the requested mode is applied by the Rx filter, see
+ *          \ref Ut_Cec_Task_RxOtherListener_ListenModeSwitched_DeliveredThenDiscarded.
+ *
  * \par Expected results
- * LSTN set for CEC_FUNCTION_ACTIVE, cleared for CEC_FUNCTION_INACTIVE, error for an out of
- * range value.
+ * CEC_REQUEST_OK for CEC_FUNCTION_ACTIVE and CEC_FUNCTION_INACTIVE with CEC_CFGR unchanged (LSTN set) and
+ * CEC_CR.CECEN still set, CEC_REQUEST_ERROR for an out of range value and after Cec_Deinit().
  */
 void Ut_Cec_Set_ListenMode_ActiveInactiveInvalid( void )
 {
 #if defined(CEC)
+    uint32_t cfgrAfterInit = 0u;
+
     UtCec_Init_Minimal();
+    cfgrAfterInit = CEC->CFGR;
 
     TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Set_ListenMode( CEC_FUNCTION_ACTIVE ) );
-    TEST_ASSERT_EQUAL_HEX32( CEC_CFGR_LSTN, CEC->CFGR & CEC_CFGR_LSTN );
+    TEST_ASSERT_EQUAL_HEX32( cfgrAfterInit, CEC->CFGR );
+    TEST_ASSERT_EQUAL_HEX32( CEC_CR_CECEN, CEC->CR );
 
     TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Set_ListenMode( CEC_FUNCTION_INACTIVE ) );
-    TEST_ASSERT_EQUAL_HEX32( 0u, CEC->CFGR & CEC_CFGR_LSTN );
+    TEST_ASSERT_EQUAL_HEX32( cfgrAfterInit, CEC->CFGR );
+    TEST_ASSERT_EQUAL_HEX32( CEC_CFGR_LSTN, CEC->CFGR & CEC_CFGR_LSTN );
 
     TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR,
                        Cec_Set_ListenMode( (cec_FunctionState_t)( CEC_FUNCTION_ACTIVE + 1u ) ) );
+
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Deinit() );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Set_ListenMode( CEC_FUNCTION_ACTIVE ) );
 #else
     TEST_IGNORE_MESSAGE( "MCU without CEC" );
 #endif
@@ -643,7 +669,7 @@ void Ut_Cec_Set_TxMessage_InvalidMessage_ReturnsError( void )
     message.Destination  = UT_CEC_ADDRESS_OUT_OF_RANGE;
     TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Set_TxMessage( &message ) );
 
-    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Set_TxMessage( NULL ) );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Set_TxMessage( CEC_NULL_PTR ) );
 #else
     TEST_IGNORE_MESSAGE( "MCU without CEC" );
 #endif
@@ -690,7 +716,7 @@ void Ut_Cec_Get_RxMessage_NonePending_ReturnsError( void )
     UtCec_Init_Minimal();
 
     TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_RxMessage( &message ) );
-    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_RxMessage( NULL ) );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_RxMessage( CEC_NULL_PTR ) );
 #else
     TEST_IGNORE_MESSAGE( "MCU without CEC" );
 #endif
@@ -720,7 +746,7 @@ void Ut_Cec_Set_Get_IrqPriority_AppliesAndReadsBack( void )
     TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Get_IrqPriority( &prio ) );
     TEST_ASSERT_EQUAL_UINT32( UT_CEC_IRQ_PRIO, prio );
 
-    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_IrqPriority( NULL ) );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_IrqPriority( CEC_NULL_PTR ) );
 #else
     TEST_IGNORE_MESSAGE( "MCU without CEC" );
 #endif
@@ -969,6 +995,115 @@ void Ut_Cec_Task_RxOverrun_CallsErrorCallbackAndAbortsReception( void )
 
 
 /**
+ * \brief   Cec_Task() discards a received message to another single listener in the normal receiving mode.
+ *
+ * \note    Device errata bug AB#2378 (ES0565 Rev 7 2.23.1, ES0621 Rev 2 2.20.1 "Missed CEC messages in normal
+ *          receiving mode"): the controller runs in the listen mode and receives the messages to every listener,
+ *          the test proves the module filters them as the normal mode.
+ *
+ * \par Expected results
+ * RxCallback not called, Cec_Get_RxMessage() reports no message.
+ */
+void Ut_Cec_Task_RxOtherListener_ListenModeInactive_Discarded( void )
+{
+#if defined(CEC)
+    cec_Config_t  config  = UtCec_Get_MinimalConfig();
+    cec_Message_t message = { 0u };
+
+    config.RxCallback = UtCec_RxCallback;
+
+    Rcc_Set_PeriphActive_ExpectAndReturn( RCC_PERIPH_CEC_LSE, RCC_REQUEST_OK );
+    Nvic_Set_PeriphIrq_Prio_ExpectAndReturn( NVIC_PERIPH_IRQ_CEC, UT_CEC_IRQ_PRIO, NVIC_REQUEST_OK );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Init( &config ) );
+
+    UtCec_Present_RxMessage( UT_CEC_DESTINATION_OTHER );
+
+    TEST_ASSERT_EQUAL_UINT32( UT_CEC_CALLS_NONE, utCec_RxCallbackCnt );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_RxMessage( &message ) );
+#else
+    TEST_IGNORE_MESSAGE( "MCU without CEC" );
+#endif
+}
+
+
+/**
+ * \brief   Cec_Task() delivers a received broadcast message in the normal receiving mode.
+ *
+ * \note    Device errata bug AB#2378 (ES0565 Rev 7 2.23.1, ES0621 Rev 2 2.20.1 "Missed CEC messages in normal
+ *          receiving mode"): the Rx filter of the workaround keeps the broadcast messages, which the normal mode
+ *          receives as well.
+ *
+ * \par Expected results
+ * RxCallback called once, Cec_Get_RxMessage() returns the broadcast destination and the opcode.
+ */
+void Ut_Cec_Task_RxBroadcast_ListenModeInactive_Delivered( void )
+{
+#if defined(CEC)
+    cec_Config_t  config  = UtCec_Get_MinimalConfig();
+    cec_Message_t message = { 0u };
+
+    config.RxCallback = UtCec_RxCallback;
+
+    Rcc_Set_PeriphActive_ExpectAndReturn( RCC_PERIPH_CEC_LSE, RCC_REQUEST_OK );
+    Nvic_Set_PeriphIrq_Prio_ExpectAndReturn( NVIC_PERIPH_IRQ_CEC, UT_CEC_IRQ_PRIO, NVIC_REQUEST_OK );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Init( &config ) );
+
+    UtCec_Present_RxMessage( CEC_ADDRESS_BROADCAST );
+
+    TEST_ASSERT_EQUAL_UINT32( UT_CEC_CALLS_ONCE, utCec_RxCallbackCnt );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Get_RxMessage( &message ) );
+    TEST_ASSERT_EQUAL_UINT8( CEC_ADDRESS_BROADCAST, message.Destination );
+    TEST_ASSERT_EQUAL_UINT8( UT_CEC_OPCODE, message.Opcode );
+#else
+    TEST_IGNORE_MESSAGE( "MCU without CEC" );
+#endif
+}
+
+
+/**
+ * \brief   Cec_Task() delivers a message to another single listener while the listen mode is requested by the
+ *          configuration and discards the next one after Cec_Set_ListenMode() selected the normal mode.
+ *
+ * \note    Device errata bug AB#2378 (ES0565 Rev 7 2.23.1, ES0621 Rev 2 2.20.1 "Missed CEC messages in normal
+ *          receiving mode"): the requested mode is kept in the module state (set by Cec_Init() and
+ *          Cec_Set_ListenMode()) and decides on the Rx filter of the workaround.
+ *
+ * \par Expected results
+ * First message: RxCallback called once, Cec_Get_RxMessage() returns the other destination. Second message: no
+ * further RxCallback call, Cec_Get_RxMessage() reports no message.
+ */
+void Ut_Cec_Task_RxOtherListener_ListenModeSwitched_DeliveredThenDiscarded( void )
+{
+#if defined(CEC)
+    cec_Config_t  config  = UtCec_Get_MinimalConfig();
+    cec_Message_t message = { 0u };
+
+    config.ListenMode = CEC_FUNCTION_ACTIVE;
+    config.RxCallback = UtCec_RxCallback;
+
+    Rcc_Set_PeriphActive_ExpectAndReturn( RCC_PERIPH_CEC_LSE, RCC_REQUEST_OK );
+    Nvic_Set_PeriphIrq_Prio_ExpectAndReturn( NVIC_PERIPH_IRQ_CEC, UT_CEC_IRQ_PRIO, NVIC_REQUEST_OK );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Init( &config ) );
+
+    UtCec_Present_RxMessage( UT_CEC_DESTINATION_OTHER );
+
+    TEST_ASSERT_EQUAL_UINT32( UT_CEC_CALLS_ONCE, utCec_RxCallbackCnt );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Get_RxMessage( &message ) );
+    TEST_ASSERT_EQUAL_UINT8( UT_CEC_DESTINATION_OTHER, message.Destination );
+
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Set_ListenMode( CEC_FUNCTION_INACTIVE ) );
+
+    UtCec_Present_RxMessage( UT_CEC_DESTINATION_OTHER );
+
+    TEST_ASSERT_EQUAL_UINT32( UT_CEC_CALLS_ONCE, utCec_RxCallbackCnt );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_ERROR, Cec_Get_RxMessage( &message ) );
+#else
+    TEST_IGNORE_MESSAGE( "MCU without CEC" );
+#endif
+}
+
+
+/**
  * \brief   Cec_Task() does nothing when the module is not initialized.
  * \par Expected results
  * No crash, Cec_Get_TxState() still reports an error (module not initialized).
@@ -1155,9 +1290,9 @@ static cec_Config_t UtCec_Get_MinimalConfig( void )
     config.ListenMode     = CEC_FUNCTION_INACTIVE;
     config.WakeUpFromStop = CEC_FUNCTION_INACTIVE;
     config.Pin            = CEC_LINE_PIN_UNUSED;
-    config.TxCallback     = NULL;
-    config.RxCallback     = NULL;
-    config.ErrorCallback  = NULL;
+    config.TxCallback     = CEC_NULL_PTR;
+    config.RxCallback     = CEC_NULL_PTR;
+    config.ErrorCallback  = CEC_NULL_PTR;
     config.IrqPriority    = UT_CEC_IRQ_PRIO;
 
     return ( config );
@@ -1189,6 +1324,25 @@ static void UtCec_Init_Minimal( void )
 static void UtCec_HwModel_ClearIsrOnWrite1( void )
 {
     CEC->ISR &= ~CEC->ISR;
+}
+
+
+/**
+ * \brief Presents a received message without operands (header from \ref UT_CEC_INITIATOR to the given
+ *        destination, \ref UT_CEC_OPCODE, end of reception) to \ref Cec_Task, one flag per call.
+ */
+static void UtCec_Present_RxMessage( cec_LogicalAddress_t destination )
+{
+    CEC->RXDR = ( UT_CEC_INITIATOR << UT_CEC_HEADER_INITIATOR_SHIFT ) | destination;
+    CEC->ISR  = CEC_ISR_RXBR;
+    Cec_Task();
+
+    CEC->RXDR = UT_CEC_OPCODE;
+    CEC->ISR  = CEC_ISR_RXBR;
+    Cec_Task();
+
+    CEC->ISR = CEC_ISR_RXEND;
+    Cec_Task();
 }
 
 #endif /* CEC */

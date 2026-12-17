@@ -19,13 +19,13 @@
  *
  * \note On STM32H503 (no CEC peripheral) every test is ignored (`TEST_IGNORE_MESSAGE`),
  *       see the module README availability table.
- * \note Compiled for the target but not run on hardware, see the module report.
  */
 
 /* ============================= INCLUDES =================================== */
 #include "unity.h"                          /* Unity testing framework        */
 #include "IntegrationTesting.h"             /* Integration testing on target  */
 #include "Cec_Port.h"                       /* Module under test              */
+#include "Stm32.h"                          /* CEC registers definition       */
 /* ============================= TYPEDEFS =================================== */
 
 /* ======================= FORWARD DECLARATIONS ============================= */
@@ -187,6 +187,47 @@ void It_Cec_Deinit_CalledTwice_BothSucceed( void )
     TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Init( &cecConfig ) );
 
     TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Deinit() );
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Deinit() );
+#else
+    TEST_IGNORE_MESSAGE( "MCU without CEC" );
+#endif
+}
+
+
+/**
+ * \brief The controller runs in the listen mode in the normal receiving mode and after
+ *        \ref Cec_Set_ListenMode, the controller stays enabled.
+ *
+ * \note Device errata bug AB#2378 (ES0565 Rev 7 2.23.1, ES0621 Rev 2 2.20.1 "Missed CEC
+ *       messages in normal receiving mode"): the test proves on the real controller that
+ *       CEC_CFGR.LSTN is set by \ref Cec_Init although the normal mode is requested and that a
+ *       change of the receiving mode keeps it.
+ *
+ * \par Expected results
+ * CEC_CFGR.LSTN and CEC_CR.CECEN set after \ref Cec_Init with the normal mode and after
+ * \ref Cec_Set_ListenMode with both items, every call returns \ref CEC_REQUEST_OK.
+ */
+void It_Cec_Init_NormalMode_ControllerInListenMode( void )
+{
+#if defined(CEC)
+    cec_Config_t cecConfig;
+
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Get_DefaultConfig( &cecConfig ) );
+    cecConfig.ClkSrc      = CEC_CLK_SRC_LSI;
+    cecConfig.ListenMode  = CEC_FUNCTION_INACTIVE;
+    cecConfig.IrqPriority = IT_CEC_IRQ_PRIO;
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Init( &cecConfig ) );
+
+    TEST_ASSERT_EQUAL_HEX32( CEC_CFGR_LSTN, CEC->CFGR & CEC_CFGR_LSTN );
+    TEST_ASSERT_EQUAL_HEX32( CEC_CR_CECEN, CEC->CR & CEC_CR_CECEN );
+
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Set_ListenMode( CEC_FUNCTION_ACTIVE ) );
+    TEST_ASSERT_EQUAL_HEX32( CEC_CFGR_LSTN, CEC->CFGR & CEC_CFGR_LSTN );
+
+    TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Set_ListenMode( CEC_FUNCTION_INACTIVE ) );
+    TEST_ASSERT_EQUAL_HEX32( CEC_CFGR_LSTN, CEC->CFGR & CEC_CFGR_LSTN );
+    TEST_ASSERT_EQUAL_HEX32( CEC_CR_CECEN, CEC->CR & CEC_CR_CECEN );
+
     TEST_ASSERT_EQUAL( CEC_REQUEST_OK, Cec_Deinit() );
 #else
     TEST_IGNORE_MESSAGE( "MCU without CEC" );

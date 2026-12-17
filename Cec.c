@@ -62,10 +62,10 @@ static void Cec_Poll_Errors ( uint32_t isrFlags );
 #define CEC_OWN_ADDRESS_MASK_MAX    ( 0x7FFFu )
 
 /** \brief Mask of every bit defined by \ref cec_ErrorHandling_t */
-#define CEC_ERROR_HANDLING_MASK_ALL ( CEC_ERROR_HANDLING_BIT_RISING    | \
-                                      CEC_ERROR_HANDLING_LONG_PERIOD   | \
-                                      CEC_ERROR_HANDLING_NO_BROADCAST  | \
-                                      CEC_ERROR_HANDLING_STOP_ON_ERROR   )
+#define CEC_ERROR_HANDLING_MASK_ALL ( (uint32_t)CEC_ERROR_HANDLING_BIT_RISING    | \
+                                      (uint32_t)CEC_ERROR_HANDLING_LONG_PERIOD   | \
+                                      (uint32_t)CEC_ERROR_HANDLING_NO_BROADCAST  | \
+                                      (uint32_t)CEC_ERROR_HANDLING_STOP_ON_ERROR   )
 
 /** \brief Count of bytes already present before the operands (header + opcode) */
 #define CEC_MESSAGE_HEADER_BYTES    ( 2u )
@@ -99,6 +99,7 @@ static cec_State_t cec_State =
 {
     .Initialized      = CEC_FUNCTION_INACTIVE,
     .WakeUpFromStop   = CEC_FUNCTION_INACTIVE,
+    .ListenMode       = CEC_FUNCTION_INACTIVE,
     .TxCallback       = CEC_NULL_PTR,
     .RxCallback       = CEC_NULL_PTR,
     .ErrorCallback    = CEC_NULL_PTR,
@@ -248,16 +249,12 @@ cec_RequestState_t Cec_Init( const cec_Config_t * const cecConfig )
                 /* Standard tolerance, bit left cleared */
             }
 
-            if( CEC_FUNCTION_ACTIVE == cecConfig->ListenMode )
-            {
-                cfgrValue |= CEC_CFGR_LSTN;
-            }
-            else
-            {
-                /* Normal mode, bit left cleared */
-            }
+            /* Device errata "Missed CEC messages in normal receiving mode": the controller always runs in the
+             * listen mode, the messages to other single listeners are discarded by Cec_Poll_Rx unless the listen
+             * mode is requested (cec_State.ListenMode) */
+            cfgrValue |= CEC_CFGR_LSTN;
 
-            if( 0u != ( cecConfig->ErrorHandling & CEC_ERROR_HANDLING_BIT_RISING ) )
+            if( 0u != ( (uint32_t)cecConfig->ErrorHandling & (uint32_t)CEC_ERROR_HANDLING_BIT_RISING ) )
             {
                 cfgrValue |= ( CEC_CFGR_BREGEN | CEC_CFGR_BRESTP );
             }
@@ -266,7 +263,7 @@ cec_RequestState_t Cec_Init( const cec_Config_t * const cecConfig )
                 /* No error-bit generation on a bit rising error */
             }
 
-            if( 0u != ( cecConfig->ErrorHandling & CEC_ERROR_HANDLING_LONG_PERIOD ) )
+            if( 0u != ( (uint32_t)cecConfig->ErrorHandling & (uint32_t)CEC_ERROR_HANDLING_LONG_PERIOD ) )
             {
                 cfgrValue |= CEC_CFGR_LBPEGEN;
             }
@@ -275,7 +272,7 @@ cec_RequestState_t Cec_Init( const cec_Config_t * const cecConfig )
                 /* No error-bit generation on a long bit period error */
             }
 
-            if( 0u != ( cecConfig->ErrorHandling & CEC_ERROR_HANDLING_NO_BROADCAST ) )
+            if( 0u != ( (uint32_t)cecConfig->ErrorHandling & (uint32_t)CEC_ERROR_HANDLING_NO_BROADCAST ) )
             {
                 cfgrValue |= CEC_CFGR_BRDNOGEN;
             }
@@ -284,7 +281,7 @@ cec_RequestState_t Cec_Init( const cec_Config_t * const cecConfig )
                 /* Error-bit generation not suppressed on a broadcast message */
             }
 
-            if( 0u != ( cecConfig->ErrorHandling & CEC_ERROR_HANDLING_STOP_ON_ERROR ) )
+            if( 0u != ( (uint32_t)cecConfig->ErrorHandling & (uint32_t)CEC_ERROR_HANDLING_STOP_ON_ERROR ) )
             {
                 cfgrValue |= CEC_CFGR_BRESTP;
             }
@@ -369,6 +366,7 @@ cec_RequestState_t Cec_Init( const cec_Config_t * const cecConfig )
             cec_State.ErrorCallback    = cecConfig->ErrorCallback;
             cec_State.IrqPriority      = cecConfig->IrqPriority;
             cec_State.WakeUpFromStop   = cecConfig->WakeUpFromStop;
+            cec_State.ListenMode       = cecConfig->ListenMode;
             cec_State.RxMessagePending = CEC_FLAG_INACTIVE;
             cec_State.RxByteCnt        = 0u;
             cec_State.TxState          = CEC_TX_STATE_IDLE;
@@ -443,6 +441,7 @@ cec_RequestState_t Cec_Deinit( void )
 
     cec_State.Initialized      = CEC_FUNCTION_INACTIVE;
     cec_State.WakeUpFromStop   = CEC_FUNCTION_INACTIVE;
+    cec_State.ListenMode       = CEC_FUNCTION_INACTIVE;
     cec_State.TxCallback       = CEC_NULL_PTR;
     cec_State.RxCallback       = CEC_NULL_PTR;
     cec_State.ErrorCallback    = CEC_NULL_PTR;
@@ -586,27 +585,32 @@ cec_RequestState_t Cec_Get_SignalFreeTime( cec_SignalFreeTime_t * const signalFr
 
 
 /**
- * \brief Switches the listen-only (sniffer) mode on or off (CEC_CFGR.LSTN).
+ * \brief Switches the listen-only (sniffer) mode on or off.
+ *
+ * \note Device errata (ES0565 2.23.1, ES0621 2.20.1 "Missed CEC messages in normal receiving mode"): the
+ *       controller always runs in the listen mode (CEC_CFGR.LSTN set by \ref Cec_Init), the requested mode only
+ *       decides whether the messages to other single listeners are delivered (listen mode) or discarded (normal
+ *       mode); no register is written.
  *
  * \param listenMode [in]: \ref CEC_FUNCTION_ACTIVE selects the listen mode
- * \return \ref CEC_REQUEST_OK on success, \ref CEC_REQUEST_ERROR otherwise
+ * \return \ref CEC_REQUEST_OK on success, \ref CEC_REQUEST_ERROR when the module is not initialized or the item is
+ *         not valid
  */
 cec_RequestState_t Cec_Set_ListenMode( cec_FunctionState_t listenMode )
 {
     cec_RequestState_t retState = CEC_REQUEST_ERROR;
 
 #if defined(CEC)
-    if( CEC_FUNCTION_ACTIVE == listenMode )
+    if( ( CEC_FUNCTION_ACTIVE == cec_State.Initialized ) &&
+        ( CEC_FUNCTION_ACTIVE >= listenMode            )    )
     {
-        retState = Cec_Modify_Cfgr( CEC_CFGR_LSTN, CEC_CFGR_LSTN );
-    }
-    else if( CEC_FUNCTION_INACTIVE == listenMode )
-    {
-        retState = Cec_Modify_Cfgr( CEC_CFGR_LSTN, CEC_REG_BITS_CLEAR_RAW );
+        cec_State.ListenMode = listenMode;
+
+        retState = CEC_REQUEST_OK;
     }
     else
     {
-        /* Not a valid item, nothing is written */
+        /* Module not initialized or not a valid item, nothing is changed */
         retState = CEC_REQUEST_ERROR;
     }
 #else
@@ -661,11 +665,11 @@ cec_RequestState_t Cec_Set_ErrorHandling( cec_ErrorHandling_t errorHandling )
     cec_RequestState_t retState = CEC_REQUEST_ERROR;
 
 #if defined(CEC)
-    if( CEC_REG_BITS_CLEAR_RAW == ( (uint32_t)errorHandling & ~(uint32_t)CEC_ERROR_HANDLING_MASK_ALL ) )
+    if( CEC_REG_BITS_CLEAR_RAW == ( (uint32_t)errorHandling & ~CEC_ERROR_HANDLING_MASK_ALL ) )
     {
         uint32_t cfgrValue = CEC_REG_BITS_CLEAR_RAW;
 
-        if( 0u != ( errorHandling & CEC_ERROR_HANDLING_BIT_RISING ) )
+        if( 0u != ( (uint32_t)errorHandling & (uint32_t)CEC_ERROR_HANDLING_BIT_RISING ) )
         {
             cfgrValue |= ( CEC_CFGR_BREGEN | CEC_CFGR_BRESTP );
         }
@@ -674,7 +678,7 @@ cec_RequestState_t Cec_Set_ErrorHandling( cec_ErrorHandling_t errorHandling )
             /* No error-bit generation on a bit rising error */
         }
 
-        if( 0u != ( errorHandling & CEC_ERROR_HANDLING_LONG_PERIOD ) )
+        if( 0u != ( (uint32_t)errorHandling & (uint32_t)CEC_ERROR_HANDLING_LONG_PERIOD ) )
         {
             cfgrValue |= CEC_CFGR_LBPEGEN;
         }
@@ -683,7 +687,7 @@ cec_RequestState_t Cec_Set_ErrorHandling( cec_ErrorHandling_t errorHandling )
             /* No error-bit generation on a long bit period error */
         }
 
-        if( 0u != ( errorHandling & CEC_ERROR_HANDLING_NO_BROADCAST ) )
+        if( 0u != ( (uint32_t)errorHandling & (uint32_t)CEC_ERROR_HANDLING_NO_BROADCAST ) )
         {
             cfgrValue |= CEC_CFGR_BRDNOGEN;
         }
@@ -692,7 +696,7 @@ cec_RequestState_t Cec_Set_ErrorHandling( cec_ErrorHandling_t errorHandling )
             /* Error-bit generation not suppressed on a broadcast message */
         }
 
-        if( 0u != ( errorHandling & CEC_ERROR_HANDLING_STOP_ON_ERROR ) )
+        if( 0u != ( (uint32_t)errorHandling & (uint32_t)CEC_ERROR_HANDLING_STOP_ON_ERROR ) )
         {
             cfgrValue |= CEC_CFGR_BRESTP;
         }
@@ -740,8 +744,8 @@ cec_RequestState_t Cec_Set_TxMessage( const cec_Message_t * const message )
         ( CEC_FUNCTION_ACTIVE == cec_State.Initialized ) &&
         ( CEC_TX_STATE_IDLE == cec_State.TxState )          )
     {
-        const uint8_t headerByte = (uint8_t)( ( message->Initiator << CEC_HEADER_INITIATOR_SHIFT ) |
-                                              ( message->Destination & CEC_HEADER_DESTINATION_MASK ) );
+        const uint8_t headerByte = (uint8_t)( ( (uint32_t)message->Initiator << CEC_HEADER_INITIATOR_SHIFT ) |
+                                              ( (uint32_t)message->Destination & CEC_HEADER_DESTINATION_MASK ) );
 
         cec_State.TxMessage = *message;
         cec_State.TxByteCnt = 0u;
@@ -1022,7 +1026,7 @@ static cec_RequestState_t Cec_Check_Config( const cec_Config_t * const cecConfig
         ( CEC_OWN_ADDRESS_MASK_MAX >= cecConfig->OwnAddress )                   &&
         ( CEC_SFT_CNT > cecConfig->SignalFreeTime )                             &&
         ( CEC_REG_BITS_CLEAR_RAW == ( (uint32_t)cecConfig->ErrorHandling &
-                                      ~(uint32_t)CEC_ERROR_HANDLING_MASK_ALL ) )    )
+                                      ~CEC_ERROR_HANDLING_MASK_ALL ) )    )
     {
         retState = CEC_REQUEST_OK;
     }
@@ -1326,29 +1330,53 @@ static void Cec_Poll_Rx( uint32_t isrFlags )
 
     if( 0u != ( isrFlags & CEC_ISR_RXEND ) )
     {
-        const uint8_t byteCnt = cec_State.RxByteCnt;
+        const uint8_t              byteCnt     = cec_State.RxByteCnt;
+        const cec_LogicalAddress_t destination = cec_State.RxMessage.Destination;
+        const uint32_t             ownAddress  = Cec_Get_RegVal( CEC_REG_CFGR, CEC_CFGR_OAR ) >> CEC_CFGR_OAR_Pos;
+        uint32_t                   ownMatch    = 0u;
 
-        if( CEC_MESSAGE_HEADER_BYTES > byteCnt )
+        if( CEC_ADDRESS_BROADCAST > destination )
         {
-            cec_State.RxMessage.OperandCnt = 0u;
+            ownMatch = ( ownAddress & (uint32_t)CEC_ADDRESS_MASK( destination ) );
         }
         else
         {
-            cec_State.RxMessage.OperandCnt = (uint8_t)( byteCnt - CEC_MESSAGE_HEADER_BYTES );
+            /* Broadcast destination, not in the own address mask */
         }
 
-        cec_State.RxMessagePending     = CEC_FLAG_ACTIVE;
-        cec_State.RxByteCnt            = 0u;
+        cec_State.RxByteCnt = 0u;
 
         Cec_Reg_Clear_IsrFlags( CEC_ISR_RXEND );
 
-        if( CEC_NULL_PTR != cec_State.RxCallback )
+        /* Device errata "Missed CEC messages in normal receiving mode": the controller runs in the listen mode,
+         * a message to another single listener is discarded unless the listen mode is requested */
+        if( ( CEC_FUNCTION_ACTIVE   != cec_State.ListenMode ) &&
+            ( CEC_ADDRESS_BROADCAST != destination          ) &&
+            ( 0u                    == ownMatch             )    )
         {
-            cec_State.RxCallback();
+            /* Message to another single listener, discarded */
         }
         else
         {
-            /* No callback registered */
+            if( CEC_MESSAGE_HEADER_BYTES > byteCnt )
+            {
+                cec_State.RxMessage.OperandCnt = 0u;
+            }
+            else
+            {
+                cec_State.RxMessage.OperandCnt = (uint8_t)( byteCnt - CEC_MESSAGE_HEADER_BYTES );
+            }
+
+            cec_State.RxMessagePending = CEC_FLAG_ACTIVE;
+
+            if( CEC_NULL_PTR != cec_State.RxCallback )
+            {
+                cec_State.RxCallback();
+            }
+            else
+            {
+                /* No callback registered */
+            }
         }
     }
     else
@@ -1373,7 +1401,7 @@ static void Cec_Poll_Errors( uint32_t isrFlags )
 
         if( 0u != ( errorBits & CEC_ISR_RXOVR ) )
         {
-            errorMask |= CEC_RX_ERROR_OVERRUN;
+            errorMask = (cec_RxError_t)( (uint32_t)errorMask | (uint32_t)CEC_RX_ERROR_OVERRUN );
         }
         else
         {
@@ -1382,7 +1410,7 @@ static void Cec_Poll_Errors( uint32_t isrFlags )
 
         if( 0u != ( errorBits & CEC_ISR_BRE ) )
         {
-            errorMask |= CEC_RX_ERROR_BIT_RISING;
+            errorMask = (cec_RxError_t)( (uint32_t)errorMask | (uint32_t)CEC_RX_ERROR_BIT_RISING );
         }
         else
         {
@@ -1391,7 +1419,7 @@ static void Cec_Poll_Errors( uint32_t isrFlags )
 
         if( 0u != ( errorBits & CEC_ISR_SBPE ) )
         {
-            errorMask |= CEC_RX_ERROR_SHORT_PERIOD;
+            errorMask = (cec_RxError_t)( (uint32_t)errorMask | (uint32_t)CEC_RX_ERROR_SHORT_PERIOD );
         }
         else
         {
@@ -1400,7 +1428,7 @@ static void Cec_Poll_Errors( uint32_t isrFlags )
 
         if( 0u != ( errorBits & CEC_ISR_LBPE ) )
         {
-            errorMask |= CEC_RX_ERROR_LONG_PERIOD;
+            errorMask = (cec_RxError_t)( (uint32_t)errorMask | (uint32_t)CEC_RX_ERROR_LONG_PERIOD );
         }
         else
         {
@@ -1409,7 +1437,7 @@ static void Cec_Poll_Errors( uint32_t isrFlags )
 
         if( 0u != ( errorBits & CEC_ISR_RXACKE ) )
         {
-            errorMask |= CEC_RX_ERROR_MISSING_ACK;
+            errorMask = (cec_RxError_t)( (uint32_t)errorMask | (uint32_t)CEC_RX_ERROR_MISSING_ACK );
         }
         else
         {

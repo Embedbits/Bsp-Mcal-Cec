@@ -25,7 +25,9 @@ typedef struct
 {
     cec_FunctionState_t  Initialized;      /**< CEC_FUNCTION_ACTIVE once \ref Cec_Init succeeded           */
     cec_FunctionState_t  WakeUpFromStop;   /**< EXTI wake-up line applied by \ref Cec_Init                 */
-    cec_TxCallback_t    *TxCallback;       /**< \ref CEC_NULL_PTR if none                                  */
+    cec_FunctionState_t  ListenMode;       /**< Listen mode requested by the application (the controller
+                                                always runs in the listen mode, device errata)              */
+    cec_TxCallback_t    *TxCallback;      /**< \ref CEC_NULL_PTR if none                                  */
     cec_RxCallback_t    *RxCallback;       /**< \ref CEC_NULL_PTR if none                                  */
     cec_ErrorCallback_t *ErrorCallback;    /**< \ref CEC_NULL_PTR if none                                  */
     cec_Message_t        RxMessage;        /**< Last fully received message, see \ref RxMessagePending     */

@@ -20,9 +20,17 @@ the implementation.
 > returns `CEC_REQUEST_ERROR` (`Cec_Task` does nothing), following the precedent of the
 > VrefBuf module (also absent on H503). No real NVIC vector is wired: `Cec_Init` sets the interrupt
 > priority only, `Cec_Task` polls the status register and services the transmit / receive / error
-> flow from there (see the `Cec.c` file header deviation note). Unit tests (38 cases, run on all
-> 12 STM32H5 lines) and integration tests (5 cases, compiled for STM32H503xB and STM32H563xI,
-> **not run on hardware** - a single board has no CEC peer and no external pull-up) are done.
+> flow from there (see the `Cec.c` file header deviation note). Unit tests (41 cases, run on all
+> 12 STM32H5 lines) and integration tests (6 cases, run on NUCLEO-H563ZI and NUCLEO-H533RE, ignored
+> on NUCLEO-H503RB; no message exchange - a single board has no CEC peer and no external pull-up) are done.
+>
+> - **Device errata of the STM32H5 lines (bug AB#2378).** "Missed CEC messages in normal receiving mode" (ES0565
+>   Rev 7 2.23.1 STM32H562 / H563 / H573, ES0621 Rev 2 2.20.1 STM32H523 / H533): the controller always runs in
+>   the listen mode (`CEC_CFGR.LSTN` set by `Cec_Init`), a received message to another single listener is
+>   discarded unless the listen mode is requested (`ListenMode` of the configuration, `Cec_Set_ListenMode`, which
+>   writes no register). "Unexpected TXERR flag during a message transmission" (ES0565 2.23.2, ES0621 2.20.2):
+>   with several powered-off devices the line can rise too slowly and the transmission ends with an error; the
+>   system keeps the 10 % - 90 % rise time of the line at most 111.5 us.
 
 ---
 
