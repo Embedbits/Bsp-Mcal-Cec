@@ -14,7 +14,28 @@ This README is the landing page and the **specification of the interface** (mast
 own README with everything that is specific to the family: the instances of the device, their settings and the status of
 the implementation.
 
-> **Status: design.** No implementation exists yet, the interface below is a proposal. Stories and branches follow.
+> **Status (STM32H7, branch `Dev/STM32H7`): implemented.** Port of the STM32H5 module (the same CEC
+> controller: RM0433 chapter 59, RM0399, RM0455, RM0468 and RM0477 for STM32H7R / STM32H7S, built with this
+> branch as the Ral family STM32H7RS). CEC exists on every STM32H7 and STM32H7R / STM32H7S line; every
+> function still checks `defined(CEC)`. No real NVIC vector is wired: `Cec_Init` sets the interrupt priority
+> only, `Cec_Task` polls the status register and services the transmit / receive / error flow from there
+> (see the `Cec.c` file header deviation note). The module compiles without warnings for the 22 STM32H7
+> lines, the Cortex-M4 of the 6 dual-core lines and the 4 STM32H7R / STM32H7S lines.
+>
+> Notes of the STM32H7 implementation:
+> - **Pins.** PA15 (AF4) and PB6 (AF5) on every line (STM32CubeMX database), there is no other CEC pin.
+> - **Kernel clock.** LSE, CSI / 122 (`RCC_PERIPH_CEC_CSI_DIV122`) or LSI through the Rcc module.
+> - **Wake-up from Stop mode.** The EXTI line of the CEC wake-up is configurable on STM32H7 (line 85, line 54 on
+>   STM32H7R / STM32H7S; direct on STM32H5): `Cec_Init` enables it for the rising edge of `cec_wkup` through the
+>   Exti line API, `Cec_Task` clears its pending flag (it keeps the CPU interrupt active otherwise).
+> - **Device errata of the STM32H7 lines (bug AB#2377).** "Missed CEC messages in normal receiving mode" (ES0392
+>   Rev 15 2.27.2, ES0445 Rev 6 2.26.1, ES0491 Rev 9 2.25.1, ES0596 Rev 10 2.24.1): the controller always runs in
+>   the listen mode (`CEC_CFGR.LSTN` set by `Cec_Init`), a received message to another single listener is
+>   discarded unless the listen mode is requested (`ListenMode` of the configuration, `Cec_Set_ListenMode`, which
+>   writes no register). "Unexpected TXERR flag during a message transmission" (ES0392 2.27.3, ES0445 2.26.2,
+>   ES0491 2.25.2, ES0596 2.24.2): with several powered-off devices the line can rise too slowly and the
+>   transmission ends with an error; the system keeps the 10 % - 90 % rise time of the line at most 111.5 us.
+>   ES0478 Rev 12 (STM32H7A3 / H7B0 / H7B3) lists no CEC erratum.
 
 ---
 
@@ -68,8 +89,8 @@ master.
 
 | Family | Branch | Controller | Status |
 |---|---|---|---|
-| STM32H5 | `Dev/STM32H5` | `CEC` on the STM32H5E / H5F lines: HDMI-CEC 1.4, an independent 32 kHz kernel clock, operation in Stop mode, the signal-free time, the listen mode, the tolerance and the error generation | planned (first) |
-| STM32H7 | `Dev/STM32H7` | `CEC` on the lines that have it | planned |
+| STM32H5 | `Dev/STM32H5` | `CEC` on every STM32H5 line except H503: HDMI-CEC 1.4, a kernel clock from LSE / CSI-div / LSI, operation in Stop mode, the signal-free time, the listen mode, the tolerance and the error generation | in progress (implementation done, tests follow) |
+| STM32H7 | `Dev/STM32H7` | `CEC` on every STM32H7 and STM32H7R / STM32H7S line: as STM32H5, kernel clock LSE / CSI / 122 / LSI, pins PA15 / PB6, configurable EXTI wake-up line | implemented |
 | STM32F7 | `Dev/STM32F7` | `CEC` on the lines that have it | planned |
 | STM32F4 | `Dev/STM32F4` | `CEC` on the lines that have it (STM32F446) | planned |
 | STM32G4, STM32L4, STM32U5, STM32U3 | `Dev/STM32G4` ... | device dependent; the module is a stub that returns `CEC_REQUEST_ERROR` where the peripheral is missing | planned |
